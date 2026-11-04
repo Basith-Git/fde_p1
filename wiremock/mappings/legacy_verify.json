@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPattern": "/api/v1/legacy/verify/.*"
+  },
+  "response": {
+    "status": 200,
+    "jsonBody": {
+      "verified": true,
+      "risk_flag": "LOW"
+    },
+    "headers": {
+      "Content-Type": "application/json"
+    }
+  }
+}

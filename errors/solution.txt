@@ -1,0 +1,10 @@
+aws : The term 'aws' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of 
+the name, or if a path was included, verify that the path is correct and try again.
+At line:1 char:1
++ aws --endpoint-url=http://localhost:4566 sqs list-queues --region us- ...
++ ~~~
+    + CategoryInfo          : ObjectNotFound: (aws:String) [], CommandNotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+ 
+
+SOL : .\fdep1\Scripts\python.exe -m pip install awscli
