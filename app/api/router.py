@@ -1,12 +1,13 @@
 # app/api/router.py
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.auth import verify_api_key
 from app.core.models import ClaimRequest
 from app.core.ports.queue_client import AbstractQueueClient
 from app.api.dependencies import get_queue_client
 
 router = APIRouter(prefix="/api/v1/claims", tags=["FNOL Claims"])
 
-@router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/ingest", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(verify_api_key)])
 async def ingest_claim(
     claim: ClaimRequest,
     queue_client: AbstractQueueClient = Depends(get_queue_client)

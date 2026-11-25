@@ -1,14 +1,16 @@
 # app/core/agent.py
 import json
 from openai import AsyncOpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential
 from app.core.models import ClaimRequest, PolicyContext, TriageDecision
 
 # Point the OpenAI SDK to your local Ollama instance
 client = AsyncOpenAI(
-    base_url="http://localhost:11434/v1",
-    api_key="ollama"  # API key is required by the SDK but ignored by Ollama
+    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+    api_key="AIzaSyD5aJTJepaHl9_AFV_cdoRsIhgeMbhBQf4"  # API key is required by the SDK but ignored by Ollama
 )
 
+@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
 async def evaluate_claim_with_llm(claim: ClaimRequest, policy: PolicyContext) -> TriageDecision:
     """Invokes the local LLM to triage the claim based on policy constraints."""
     
@@ -43,7 +45,7 @@ async def evaluate_claim_with_llm(claim: ClaimRequest, policy: PolicyContext) ->
 
     # Use standard chat completions with JSON mode enabled
     completion = await client.chat.completions.create(
-        model="llama3.1",
+        model="gemini-3.5-flash-lite",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt}
