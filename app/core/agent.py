@@ -7,7 +7,7 @@ from app.core.models import ClaimRequest, PolicyContext, TriageDecision
 # Point the OpenAI SDK to your local Ollama instance
 client = AsyncOpenAI(
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-    api_key=""  # API key is required by the SDK but ignored by Ollama
+    api_key="AQ.Ab8RN6KyqrvC0V32KdNw6qL6ZMEK9QNnMIZfPSIafPhytZXoEA"  # API key is required by the SDK but ignored by Ollama
 )
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))

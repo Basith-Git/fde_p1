@@ -1,6 +1,6 @@
 # app/core/models.py
 from pydantic import BaseModel, Field
-from typing import Literal, List
+from typing import Literal, List, Dict, Any, Optional
 
 class ClaimRequest(BaseModel):
     claim_id: str = Field(..., description="Unique identifier for the claim")
@@ -20,3 +20,7 @@ class TriageDecision(BaseModel):
     confidence_score: float = Field(..., ge=0.0, le=1.0)
     primary_reason: str
     policy_clauses_cited: List[str]
+
+class OverrideRequest(BaseModel):
+    decision: str  # "APPROVE" | "DENY" | "HUMAN_REVIEW"
+    justification: str

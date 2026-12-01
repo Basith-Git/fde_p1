@@ -50,7 +50,7 @@ async def run_worker():
                 print(f"Confidence: {decision.confidence_score}")
 
                 # 5. Persist the decision to the database
-                await repo.save_triage_decision(decision)
+                await repo.save_triage_decision(decision, claim.policy_id)
                 print(f"[{decision.claim_id}] Saved to Supabase successfully.")
                 
                 # 6. Acknowledge and remove from queue

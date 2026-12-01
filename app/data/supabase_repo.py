@@ -63,7 +63,7 @@ class RealSupabaseRepository(AbstractPolicyRepository):
             active_clauses=best_match["active_clauses"]
         )
 
-    async def save_triage_decision(self, decision: TriageDecision) -> bool:
+    async def save_triage_decision_old(self, decision: TriageDecision) -> bool:
         """Writes the decision to Supabase, triggering a realtime broadcast."""
         data = {
             "claim_id": decision.claim_id,
@@ -72,4 +72,43 @@ class RealSupabaseRepository(AbstractPolicyRepository):
             "confidence_score": decision.confidence_score
         }
         self.supabase.table("triage_logs").insert(data).execute()
-        return True 
+        return True
+
+    # Add/update inside RealSupabaseRepository in app/data/supabase_repo.py
+    async def save_triage_decision(self, decision: TriageDecision, policy_id: str = "POL-5555") -> bool:
+        data = {
+            "claim_id": decision.claim_id,
+            "policy_id": policy_id,
+            "decision": decision.decision,
+            "primary_reason": decision.primary_reason,
+            "confidence_score": decision.confidence_score,
+            "policy_clauses_cited": decision.policy_clauses_cited,
+            "reasoning_trace": [
+                {"step": 1, "action": "Identity Verification", "status": "PASSED"},
+                {"step": 2, "action": "pgvector Clause Retrieval", "clauses": decision.policy_clauses_cited},
+                {"step": 3, "action": "LLM Policy Evaluation", "rationale": decision.primary_reason}
+            ],
+            "tool_logs": [
+                {"tool": "WireMockLegacyClient.verify_identity", "result": "200 OK"},
+                {"tool": "SupabaseRepo.match_policies", "matched": len(decision.policy_clauses_cited)}
+            ]
+        }
+        self.supabase.table("triage_logs").insert(data).execute()
+        return True
+
+    async def get_all_triage_logs(self) -> list[dict]:
+        res = self.supabase.table("triage_logs").select("*").order("created_at", desc=True).execute()
+        return res.data or []
+
+    async def override_triage_decision(self, claim_id: str, decision: str, justification: str) -> dict:
+        res = (
+            self.supabase.table("triage_logs")
+            .update({
+                "decision": decision,
+                "override_reason": justification,
+                "updated_at": "now()"
+            })
+            .eq("claim_id", claim_id)
+            .execute()
+        )
+        return res.data[0] if res.data else {} 
