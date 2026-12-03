@@ -1,0 +1,7 @@
+fdep1/
+frontend/
+.env
+__pycache__/
+*.pyc
+.git/
+performance/

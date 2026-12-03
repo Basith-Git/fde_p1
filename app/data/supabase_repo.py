@@ -14,7 +14,9 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         if not url or not key:
             raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
         self.supabase: Client = create_client(url, key)
-        self.ollama_url = "http://localhost:11434/api/embeddings"
+        # self.ollama_url = "http://localhost:11434/api/embeddings"
+        ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        self.ollama_url = f"{ollama_base}/api/embeddings"
 
     async def _get_embedding(self, text: str) -> list[float]:
         """Calls local Ollama to generate a 768-dimensional vector."""

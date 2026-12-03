@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the application code
 COPY ./app ./app
-COPY .env .env
+# COPY .env .env configured in docker-compose.yml
 
 # Expose the API port
 EXPOSE 8000

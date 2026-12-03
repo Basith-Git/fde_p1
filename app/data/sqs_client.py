@@ -9,12 +9,13 @@ class FlociSQSClient(AbstractQueueClient):
     """Concrete implementation for publishing to Floci SQS."""
     
     def __init__(self):
-        self.endpoint = os.getenv("AWS_ENDPOINT_URL", "http://localhost:4566")
+        # self.endpoint = os.getenv("AWS_ENDPOINT_URL", "http://localhost:4566")
+        endpoint_url = os.getenv("AWS_ENDPOINT_URL", "http://localhost:4566")
         # Floci defaults to account 000000000000
-        self.queue_url = f"{self.endpoint}/000000000000/fnol-triage-queue"
+        self.queue_url = f"{endpoint_url}/000000000000/fnol-triage-queue"
         self.sqs = boto3.client(
             "sqs",
-            endpoint_url=self.endpoint,
+            endpoint_url=endpoint_url,
             region_name="us-east-1",
             aws_access_key_id="test",
             aws_secret_access_key="test"

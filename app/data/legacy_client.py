@@ -7,7 +7,8 @@ class WireMockLegacyClient(AbstractLegacyClient):
     """Concrete implementation for third-party identity verification."""
     
     def __init__(self):
-        self.base_url = os.getenv("WIREMOCK_URL", "http://localhost:8080")
+        # self.base_url = os.getenv("WIREMOCK_URL", "http://localhost:8080")
+        self.base_url = os.getenv("LEGACY_API_URL", "http://localhost:8080")
         
     async def verify_identity(self, tenant_id: str, policy_id: str) -> bool:
         async with httpx.AsyncClient() as client:

@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "ANY",
+    "urlPathPattern": "/.*verify.*"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "verified": true,
+      "status": "ACTIVE",
+      "source": "WireMock-Legacy-Mainframe"
+    }
+  }
+}

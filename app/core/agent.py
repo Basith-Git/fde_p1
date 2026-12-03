@@ -1,13 +1,18 @@
 # app/core/agent.py
+import os
 import json
 from openai import AsyncOpenAI
 from tenacity import retry, stop_after_attempt, wait_exponential
 from app.core.models import ClaimRequest, PolicyContext, TriageDecision
 
+# Reads Docker's http://host.docker.internal:11434 if set; otherwise uses http://localhost:11434
+# ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434") actual ollama
+ollama_base = os.getenv("OLLAMA_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+
 # Point the OpenAI SDK to your local Ollama instance
 client = AsyncOpenAI(
-    base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-    api_key="AQ.Ab8RN6KyqrvC0V32KdNw6qL6ZMEK9QNnMIZfPSIafPhytZXoEA"  # API key is required by the SDK but ignored by Ollama
+    base_url=ollama_base,
+    api_key="AQ.Ab8RN6Ky2kiz7byjRO80rXDnzPK3mAgmlvi6kqEvdUUQuxx8Fg"  # API key is required by the SDK but ignored by Ollama
 )
 
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))

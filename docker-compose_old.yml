@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  floci:
+    image: floci/floci:latest
+    container_name: fnol_floci
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=sqs,s3
+
+  wiremock:
+    image: wiremock/wiremock:latest
+    container_name: fnol_wiremock
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./wiremock/mappings:/home/wiremock/mappings
