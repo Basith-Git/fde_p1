@@ -60,12 +60,13 @@ test.describe('FNOL Adjuster Command Center', () => {
     await expect(page.getByTestId('metric-escalated')).toHaveText('1');
 
     // Open AgentTraceDrawer for escalated claim
-    await page.getByText('CLM-1002').click();
-    await expect(page.getByRole('dialog', { name: 'Agent Reasoning Trace' })).toBeVisible();
-    await expect(page.getByText('WIND_DAMAGE_COVERED')).toBeVisible();
+    await page.getByRole('row', { name: /CLM-1002/ }).click();
+    const drawer = page.getByRole('dialog', { name: 'Agent Reasoning Trace' });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText('WIND_DAMAGE_COVERED')).toBeVisible();
 
     // Open OverrideModal
-    await page.getByRole('button', { name: 'Override Decision' }).click();
+    await drawer.getByRole('button', { name: 'Override Decision' }).click();
     const modal = page.getByRole('dialog', { name: /Manual Override: CLM-1002/i });
     await expect(modal).toBeVisible();
 
