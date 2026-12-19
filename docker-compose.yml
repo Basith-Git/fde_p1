@@ -53,6 +53,18 @@ services:
     networks:
       - fnol-net
 
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    container_name: fnol-jaeger
+    ports:
+      - "16686:16686"   # Jaeger Web UI
+      - "4317:4317"     # OTLP gRPC receiver
+      - "4318:4318"     # OTLP HTTP receiver (used by telemetry.py)
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    networks:
+      - fnol-net
+
   fnol-api:
     build:
       context: .
@@ -70,6 +82,8 @@ services:
       - AWS_DEFAULT_REGION=us-east-1
       - LEGACY_API_URL=http://wiremock:8080
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -77,6 +91,8 @@ services:
         condition: service_completed_successfully
       wiremock:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     restart: unless-stopped
     networks:
       - fnol-net
@@ -87,6 +103,8 @@ services:
       dockerfile: Dockerfile
     container_name: fnol-worker
     command: ["python", "-u", "-m", "app.worker"]
+    ports:
+      - "8001:8001"     # Worker Prometheus /metrics endpoint
     env_file:
       - .env
     environment:
@@ -97,6 +115,8 @@ services:
       - AWS_DEFAULT_REGION=us-east-1
       - LEGACY_API_URL=http://wiremock:8080
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -104,7 +124,39 @@ services:
         condition: service_completed_successfully
       wiremock:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     restart: unless-stopped
+    networks:
+      - fnol-net
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: fnol-prometheus
+    ports:
+      - "9090:9090"     # Prometheus Web UI
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - fnol-api
+      - fnol-worker
+    networks:
+      - fnol-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: fnol-grafana
+    ports:
+      - "3000:3000"     # Grafana Web UI (login: admin / admin)
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
     networks:
       - fnol-net
 

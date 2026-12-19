@@ -1,5 +1,6 @@
 # app/api/router.py
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.core.telemetry import CLAIMS_INGESTED_TOTAL, get_logger
 from app.auth import verify_api_key
 from app.core.models import ClaimRequest, OverrideRequest
 from app.core.ports.queue_client import AbstractQueueClient
@@ -8,6 +9,7 @@ from app.api.dependencies import get_queue_client, get_policy_repository
 import asyncio
 import json
 from fastapi.responses import StreamingResponse
+logger = get_logger("fnol.router")
 
 router = APIRouter(prefix="/api/v1/claims", tags=["FNOL Claims"])
 
@@ -49,6 +51,14 @@ async def ingest_claim(
     for asynchronous agent processing.
     """
     success = await queue_client.publish_claim(claim)
+
+    # Record Prometheus metric & structured JSON log (claim_id is attached automatically)
+    CLAIMS_INGESTED_TOTAL.inc()
+    logger.info(
+        "claim_accepted_for_triage",
+        policy_id=claim.policy_id,
+        claim_amount=claim.claim_amount,
+    )
     
     if not success:
         # If SQS is down, fail fast and notify the client

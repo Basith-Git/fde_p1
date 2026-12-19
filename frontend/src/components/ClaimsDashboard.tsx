@@ -8,6 +8,7 @@ import { AgentTraceDrawer } from './AgentTraceDrawer';
 import { OverrideModal } from './OverrideModal';
 
 const API_BASE = 'http://localhost:8000/api/v1/claims';
+const API_KEY = import.meta.env.VITE_API_KEY || 'fde-dev-secret-key-123';
 
 export function ClaimsDashboard() {
   const queryClient = useQueryClient();
@@ -40,7 +41,11 @@ export function ClaimsDashboard() {
     }) => {
       const res = await fetch(`${API_BASE}/${claimId}/override`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': API_KEY,
+          'X-Claim-ID': claimId,
+        },
         body: JSON.stringify({ decision, justification }),
       });
       if (!res.ok) throw new Error('Override failed');

@@ -1,31 +1,37 @@
 # app/core/agent.py
 import os
-import json
+import time
+from dotenv import load_dotenv
 from openai import AsyncOpenAI
+from opentelemetry import trace
 from tenacity import retry, stop_after_attempt, wait_exponential
 from app.core.models import ClaimRequest, PolicyContext, TriageDecision
+from app.core.telemetry import LLM_GENERATION_DURATION, get_logger
 
-# Reads Docker's http://host.docker.internal:11434 if set; otherwise uses http://localhost:11434
-# ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434") actual ollama
-ollama_base = os.getenv("OLLAMA_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+load_dotenv()
 
-#environment variable for the API key
-llm_base_url = os.getenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+tracer = trace.get_tracer("fnol.agent")
+logger = get_logger("fnol.agent")
+
+llm_base_url = os.getenv(
+    "LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"
+)
 llm_api_key = os.getenv("GEMINI_API_KEY", "")
 
-# Point the OpenAI SDK to your local Ollama instance
 client = AsyncOpenAI(
-    #base_url=ollama_base,
-    #api_key="AQ.Ab8RN6Ky2kiz7byjRO80rXDnzPK3mAgmlvi6kqEvdUUQuxx8Fg"  # API key is required by the SDK but ignored by Ollama
     base_url=llm_base_url,
-    api_key=llm_api_key,
+    api_key=llm_api_key or "missing-gemini-api-key",
 )
 
+
 @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
-async def evaluate_claim_with_llm(claim: ClaimRequest, policy: PolicyContext) -> TriageDecision:
-    """Invokes the local LLM to triage the claim based on policy constraints."""
-    
-    # We must explicitly instruct the open-source model on the JSON structure
+async def evaluate_claim_with_llm(
+    claim: ClaimRequest, policy: PolicyContext
+) -> TriageDecision:
+    """Invokes Gemini to triage the claim and records exact LLM span duration."""
+    if not llm_api_key:
+        raise ValueError("GEMINI_API_KEY must be set in .env")
+
     system_prompt = """
     You are an autonomous FNOL claims adjuster. 
     Compare the incident description and amount against the policy limits and clauses.
@@ -42,7 +48,7 @@ async def evaluate_claim_with_llm(claim: ClaimRequest, policy: PolicyContext) ->
       "policy_clauses_cited": ["string"]
     }
     """
-    
+
     user_prompt = f"""
     Claim Data:
     ID: {claim.claim_id}
@@ -54,17 +60,34 @@ async def evaluate_claim_with_llm(claim: ClaimRequest, policy: PolicyContext) ->
     Clauses: {', '.join(policy.active_clauses)}
     """
 
-    # Use standard chat completions with JSON mode enabled
-    completion = await client.chat.completions.create(
-        model="gemini-3.5-flash-lite",
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt}
-        ],
-        response_format={"type": "json_object"},
-        temperature=0.0
-    )
-    
-    # Parse the raw JSON string into our Pydantic model
-    raw_json = completion.choices[0].message.content
-    return TriageDecision.model_validate_json(raw_json)
+    with tracer.start_as_current_span("llm.triage_generation") as span:
+        span.set_attribute("claim.id", claim.claim_id)
+        span.set_attribute("llm.model", "gemini-3.5-flash-lite")
+        start = time.perf_counter()
+        decision_value = "ERROR"
+
+        try:
+            completion = await client.chat.completions.create(
+                model="gemini-3.5-flash-lite",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.0,
+            )
+
+            raw_json = completion.choices[0].message.content
+            decision = TriageDecision.model_validate_json(raw_json)
+            decision_value = decision.decision
+            return decision
+        finally:
+            elapsed = time.perf_counter() - start
+            LLM_GENERATION_DURATION.observe(elapsed)
+            span.set_attribute("llm.decision", decision_value)
+            span.set_attribute("llm.duration_ms", round(elapsed * 1000, 2))
+            logger.info(
+                "llm_generation_completed",
+                decision=decision_value,
+                duration_ms=round(elapsed * 1000, 2),
+            )

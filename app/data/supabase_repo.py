@@ -1,83 +1,109 @@
 # app/data/supabase_repo.py
 import os
+import time
 import httpx
-from supabase import create_client, Client
+from opentelemetry import trace
+from supabase import Client, create_client
 from app.core.models import PolicyContext, TriageDecision
 from app.core.ports.policy_repository import AbstractPolicyRepository
+from app.core.telemetry import RAG_RETRIEVAL_DURATION, get_logger
+
+tracer = trace.get_tracer("fnol.rag")
+logger = get_logger("fnol.rag")
+
 
 class RealSupabaseRepository(AbstractPolicyRepository):
     """Concrete implementation for Supabase using pgvector for RAG."""
-    
+
     def __init__(self):
         url: str = os.getenv("SUPABASE_URL")
         key: str = os.getenv("SUPABASE_KEY")
         if not url or not key:
             raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
         self.supabase: Client = create_client(url, key)
-        # self.ollama_url = "http://localhost:11434/api/embeddings"
         ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         self.ollama_url = f"{ollama_base}/api/embeddings"
 
     async def _get_embedding(self, text: str) -> list[float]:
         """Calls local Ollama to generate a 768-dimensional vector."""
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                self.ollama_url,
-                json={"model": "nomic-embed-text", "prompt": text}
-            )
-            return response.json().get("embedding", [])
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                response = await client.post(
+                    self.ollama_url,
+                    json={"model": "nomic-embed-text", "prompt": text},
+                )
+                response.raise_for_status()
+                return response.json().get("embedding", [])
+        except Exception as exc:
+            logger.warning("ollama_embedding_failed", error=str(exc))
+            return []
 
-    async def get_policy_context(self, policy_id: str, tenant_id: str, incident_description: str = "") -> PolicyContext:
+    async def get_policy_context(
+        self,
+        policy_id: str,
+        tenant_id: str,
+        incident_description: str = "",
+    ) -> PolicyContext:
         """Retrieves policy limits and does a vector search against clauses."""
-        
-        # 1. Generate embedding for the incoming claim description
-        query_embedding = await self._get_embedding(incident_description)
+        with tracer.start_as_current_span("rag.policy_retrieval") as span:
+            span.set_attribute("policy.id", policy_id)
+            span.set_attribute("tenant.id", tenant_id)
+            start = time.perf_counter()
+            match_found = False
 
-        # 2. Call the pgvector RPC function via Supabase
-        # Fallback to a zero-vector if Ollama fails to prevent crashes
-        safe_embedding = query_embedding if query_embedding else [0.0] * 768
-        
-        response = self.supabase.rpc(
-            "match_policies",
-            {
-                "query_embedding": safe_embedding,
-                "match_threshold": 0.0, # Kept at 0 for testing
-                "match_count": 1,
-                "p_tenant_id": tenant_id,
-                "p_policy_id": policy_id
-            }
-        ).execute()
+            try:
+                # 1. Generate embedding for the incoming claim description
+                query_embedding = await self._get_embedding(incident_description)
+                span.set_attribute("rag.embedding_generated", bool(query_embedding))
 
-        data = response.data
-        if not data:
-            # Fallback if no vector match is found
-            return PolicyContext(
-                policy_id=policy_id, 
-                coverage_limit=0.0, 
-                active_clauses=["POLICY_NOT_FOUND_OR_NO_MATCH"]
-            )
+                # 2. Call the pgvector RPC function via Supabase
+                # Fallback to a zero-vector if Ollama fails to prevent crashes
+                safe_embedding = query_embedding if query_embedding else [0.0] * 768
 
-        # 3. Return the exact context retrieved via RAG
-        best_match = data[0]
-        return PolicyContext(
-            policy_id=best_match["policy_id"],
-            coverage_limit=best_match["coverage_limit"],
-            active_clauses=best_match["active_clauses"]
-        )
+                response = self.supabase.rpc(
+                    "match_policies",
+                    {
+                        "query_embedding": safe_embedding,
+                        "match_threshold": 0.0,  # Kept at 0 for testing
+                        "match_count": 1,
+                        "p_tenant_id": tenant_id,
+                        "p_policy_id": policy_id,
+                    },
+                ).execute()
 
-    async def save_triage_decision_old(self, decision: TriageDecision) -> bool:
-        """Writes the decision to Supabase, triggering a realtime broadcast."""
-        data = {
-            "claim_id": decision.claim_id,
-            "decision": decision.decision,
-            "primary_reason": decision.primary_reason,
-            "confidence_score": decision.confidence_score
-        }
-        self.supabase.table("triage_logs").insert(data).execute()
-        return True
+                data = response.data
+                if not data:
+                    return PolicyContext(
+                        policy_id=policy_id,
+                        coverage_limit=0.0,
+                        active_clauses=["POLICY_NOT_FOUND_OR_NO_MATCH"],
+                    )
 
-    # Add/update inside RealSupabaseRepository in app/data/supabase_repo.py
-    async def save_triage_decision(self, decision: TriageDecision, policy_id: str = "POL-5555") -> bool:
+                # 3. Return the exact context retrieved via RAG
+                match_found = True
+                best_match = data[0]
+                return PolicyContext(
+                    policy_id=best_match["policy_id"],
+                    coverage_limit=best_match["coverage_limit"],
+                    active_clauses=best_match["active_clauses"],
+                )
+            finally:
+                elapsed = time.perf_counter() - start
+                RAG_RETRIEVAL_DURATION.observe(elapsed)
+                span.set_attribute("rag.match_found", match_found)
+                span.set_attribute("rag.duration_ms", round(elapsed * 1000, 2))
+                logger.info(
+                    "rag_retrieval_completed",
+                    policy_id=policy_id,
+                    tenant_id=tenant_id,
+                    match_found=match_found,
+                    duration_ms=round(elapsed * 1000, 2),
+                )
+
+    async def save_triage_decision(
+        self, decision: TriageDecision, policy_id: str = "POL-5555"
+    ) -> bool:
+        """Writes the decision and reasoning trace to Supabase."""
         data = {
             "claim_id": decision.claim_id,
             "policy_id": policy_id,
@@ -87,30 +113,55 @@ class RealSupabaseRepository(AbstractPolicyRepository):
             "policy_clauses_cited": decision.policy_clauses_cited,
             "reasoning_trace": [
                 {"step": 1, "action": "Identity Verification", "status": "PASSED"},
-                {"step": 2, "action": "pgvector Clause Retrieval", "clauses": decision.policy_clauses_cited},
-                {"step": 3, "action": "LLM Policy Evaluation", "rationale": decision.primary_reason}
+                {
+                    "step": 2,
+                    "action": "pgvector Clause Retrieval",
+                    "clauses": decision.policy_clauses_cited,
+                },
+                {
+                    "step": 3,
+                    "action": "LLM Policy Evaluation",
+                    "rationale": decision.primary_reason,
+                },
             ],
             "tool_logs": [
                 {"tool": "WireMockLegacyClient.verify_identity", "result": "200 OK"},
-                {"tool": "SupabaseRepo.match_policies", "matched": len(decision.policy_clauses_cited)}
-            ]
+                {
+                    "tool": "SupabaseRepo.match_policies",
+                    "matched": len(decision.policy_clauses_cited),
+                },
+            ],
         }
         self.supabase.table("triage_logs").insert(data).execute()
+        logger.info(
+            "triage_decision_saved",
+            policy_id=policy_id,
+            decision=decision.decision,
+        )
         return True
 
     async def get_all_triage_logs(self) -> list[dict]:
-        res = self.supabase.table("triage_logs").select("*").order("created_at", desc=True).execute()
-        return res.data or []
-
-    async def override_triage_decision(self, claim_id: str, decision: str, justification: str) -> dict:
         res = (
             self.supabase.table("triage_logs")
-            .update({
-                "decision": decision,
-                "override_reason": justification,
-                "updated_at": "now()"
-            })
+            .select("*")
+            .order("created_at", desc=True)
+            .execute()
+        )
+        return res.data or []
+
+    async def override_triage_decision(
+        self, claim_id: str, decision: str, justification: str
+    ) -> dict:
+        res = (
+            self.supabase.table("triage_logs")
+            .update(
+                {
+                    "decision": decision,
+                    "override_reason": justification,
+                    "updated_at": "now()",
+                }
+            )
             .eq("claim_id", claim_id)
             .execute()
         )
-        return res.data[0] if res.data else {} 
+        return res.data[0] if res.data else {}

@@ -1,7 +1,24 @@
+# Python virtual envs & caches
+.venv/
+venv/
 fdep1/
-frontend/
-.env
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local secrets (loaded at runtime via env_file, never baked into images)
+.env
+.env.*
+
+# Node / Frontend artifacts (if build context is project root)
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Monitoring configs, Git, IDE & Compose files
+monitoring/
 .git/
-performance/
+.gitignore
+.vscode/
+docker-compose*.yml

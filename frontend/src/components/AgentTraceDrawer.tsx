@@ -16,8 +16,8 @@ export function AgentTraceDrawer({ claim, onClose, onOpenOverride }: AgentTraceD
       aria-label="Agent Reasoning Trace"
       className="fixed inset-0 z-40 flex justify-end bg-black/40"
     >
-      <div className="w-full max-w-xl bg-white h-full shadow-2xl flex flex-col">
-        <div className="p-6 space-y-6 flex-1 overflow-y-auto">
+      <div className="w-full max-w-xl bg-white h-screen max-h-screen shadow-2xl flex flex-col overflow-hidden">
+        <div className="p-6 space-y-6 flex-1 min-h-0 overflow-y-auto">
           <div className="flex items-center justify-between border-b pb-4">
             <div>
               <span className="text-xs font-mono text-gray-500">{claim.policy_id}</span>

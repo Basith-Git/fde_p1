@@ -1,0 +1,113 @@
+services:
+  floci:
+    image: hectorvent/floci:latest
+    container_name: fnol-floci
+    ports:
+      - "4566:4566"
+    environment:
+      - AWS_DEFAULT_REGION=us-east-1
+    networks:
+      - fnol-net
+
+  floci-init:
+    image: amazon/aws-cli:latest
+    container_name: fnol-floci-init
+    depends_on:
+      - floci
+    environment:
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Waiting for Floci SQS on port 4566..."
+        until aws --endpoint-url=http://floci:4566 sqs list-queues >/dev/null 2>&1; do
+          sleep 1
+        done
+        echo "Creating DLQ and Main Queue..."
+        aws --endpoint-url=http://floci:4566 sqs create-queue --queue-name fnol-triage-dlq
+        DLQ_ARN=$$(aws --endpoint-url=http://floci:4566 sqs get-queue-attributes \
+          --queue-url http://floci:4566/000000000000/fnol-triage-dlq \
+          --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
+        ATTRS=$$(printf '{"RedrivePolicy":"{\\"deadLetterTargetArn\\":\\"%s\\",\\"maxReceiveCount\\":\\"3\\"}"}' "$$DLQ_ARN")
+        aws --endpoint-url=http://floci:4566 sqs create-queue \
+          --queue-name fnol-triage-queue \
+          --attributes "$$ATTRS"
+        echo "Floci SQS queues provisioned successfully."
+    networks:
+      - fnol-net
+
+  wiremock:
+    image: wiremock/wiremock:latest
+    container_name: fnol-wiremock
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./wiremock/mappings:/home/wiremock/mappings:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/__admin/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - fnol-net
+
+  fnol-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fnol-api
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - SQS_QUEUE_URL=http://floci:4566/000000000000/fnol-triage-queue
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=us-east-1
+      - LEGACY_API_URL=http://wiremock:8080
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+      wiremock:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - fnol-net
+
+  fnol-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fnol-worker
+    command: ["python", "-u", "-m", "app.worker"]
+    env_file:
+      - .env
+    environment:
+      - AWS_ENDPOINT_URL=http://floci:4566
+      - SQS_QUEUE_URL=http://floci:4566/000000000000/fnol-triage-queue
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - AWS_DEFAULT_REGION=us-east-1
+      - LEGACY_API_URL=http://wiremock:8080
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+      wiremock:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - fnol-net
+
+networks:
+  fnol-net:
+    driver: bridge

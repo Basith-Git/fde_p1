@@ -1,0 +1,67 @@
+{
+  "title": "FNOL AI Triage & Load Test Observability",
+  "uid": "fnol-observability",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "K6 / API Request Rate (req/s)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "reqps" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(fnol_http_request_duration_seconds_count[1m])) by (path, status)",
+          "legendFormat": "{{path}} ({{status}})"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Floci SQS Queue Depth",
+      "type": "stat",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "fnol_sqs_queue_depth",
+          "legendFormat": "Messages in Queue"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "RAG Retrieval vs. LLM Generation P95 (ms)",
+      "type": "timeseries",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ms" },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum(rate(fnol_rag_retrieval_duration_seconds_bucket[1m])) by (le)) * 1000",
+          "legendFormat": "RAG Retrieval P95 (ms)"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum(rate(fnol_llm_generation_duration_seconds_bucket[1m])) by (le)) * 1000",
+          "legendFormat": "Gemini LLM P95 (ms)"
+        }
+      ]
+    }
+  ]
+}

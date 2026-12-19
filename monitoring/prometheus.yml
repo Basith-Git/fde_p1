@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: "fnol-api"
+    static_configs:
+      - targets: ["fnol-api:8000"]
+
+  - job_name: "fnol-worker"
+    static_configs:
+      - targets: ["fnol-worker:8001"]
