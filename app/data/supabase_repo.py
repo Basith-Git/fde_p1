@@ -1,4 +1,5 @@
 # app/data/supabase_repo.py
+import asyncio
 import os
 import time
 import httpx
@@ -60,7 +61,7 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 # Fallback to a zero-vector if Ollama fails to prevent crashes
                 safe_embedding = query_embedding if query_embedding else [0.0] * 768
 
-                response = self.supabase.rpc(
+                query = self.supabase.rpc(
                     "match_policies",
                     {
                         "query_embedding": safe_embedding,
@@ -69,7 +70,8 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                         "p_tenant_id": tenant_id,
                         "p_policy_id": policy_id,
                     },
-                ).execute()
+                )
+                response = await asyncio.to_thread(query.execute)
 
                 data = response.data
                 if not data:
@@ -132,7 +134,8 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 },
             ],
         }
-        self.supabase.table("triage_logs").insert(data).execute()
+        query = self.supabase.table("triage_logs").insert(data)
+        await asyncio.to_thread(query.execute)
         logger.info(
             "triage_decision_saved",
             policy_id=policy_id,
@@ -140,19 +143,20 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         )
         return True
 
-    async def get_all_triage_logs(self) -> list[dict]:
-        res = (
+    async def get_all_triage_logs(self, limit: int = 50) -> list[dict]:
+        query = (
             self.supabase.table("triage_logs")
             .select("*")
             .order("created_at", desc=True)
-            .execute()
+            .limit(limit)            
         )
+        res = await asyncio.to_thread(query.execute)
         return res.data or []
 
     async def override_triage_decision(
         self, claim_id: str, decision: str, justification: str
     ) -> dict:
-        res = (
+        query = (
             self.supabase.table("triage_logs")
             .update(
                 {
@@ -162,6 +166,7 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 }
             )
             .eq("claim_id", claim_id)
-            .execute()
+            
         )
+        res = await asyncio.to_thread(query.execute)
         return res.data[0] if res.data else {}

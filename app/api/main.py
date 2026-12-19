@@ -1,3 +1,4 @@
+import uuid  # ensure this is imported at the top of main.py
 from app.core.telemetry import CLAIMS_INGESTED_TOTAL, get_logger
 logger = get_logger("fnol.routes")
 import json
@@ -30,6 +31,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Claim-ID"],
 )
 
 
@@ -39,24 +41,29 @@ async def observability_middleware(request: Request, call_next):
     clear_claim_id()
     start = time.perf_counter()
 
-    # Check X-Claim-ID header first (from React UI); otherwise read claim_id from JSON body
+    # Check X-Claim-ID header first; otherwise read claim_id from JSON body
     claim_id = request.headers.get("X-Claim-ID")
     if not claim_id and request.method in ("POST", "PATCH"):
         body_bytes = await request.body()
         if body_bytes:
             try:
                 payload = json.loads(body_bytes)
-                claim_id = payload.get("claim_id")
+                if isinstance(payload, dict):
+                    claim_id = payload.get("claim_id")
             except json.JSONDecodeError:
                 pass
+
+    if not claim_id and request.url.path != "/metrics":
+        claim_id = f"REQ-{uuid.uuid4().hex[:12]}"
 
     if claim_id:
         bind_claim_id(claim_id)
 
     response = await call_next(request)
-    duration = time.perf_counter() - start
+    if claim_id:
+        response.headers["X-Claim-ID"] = claim_id
 
-    # Record metrics & JSON log for every route except Prometheus's own /metrics scrape
+    duration = time.perf_counter() - start
     if request.url.path != "/metrics":
         HTTP_REQUEST_DURATION.labels(
             method=request.method,
@@ -81,7 +88,12 @@ def metrics():
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-app.include_router(router, prefix="/api/v1")
+# app.include_router(router, prefix="/api/v1")
+# Before:
+# app.include_router(router, prefix="/api/v1")
+
+# After:
+app.include_router(router)
 
 # 4. Auto-instrument FastAPI routes with OpenTelemetry spans
 FastAPIInstrumentor.instrument_app(app)

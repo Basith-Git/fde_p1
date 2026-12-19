@@ -1,4 +1,12 @@
 # app/core/agent.py
+# Update these two imports at the top of app/core/agent.py
+from openai import AsyncOpenAI, AuthenticationError
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 import os
 import time
 from dotenv import load_dotenv
@@ -24,7 +32,12 @@ client = AsyncOpenAI(
 )
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=10))
+# Update the @retry decorator above evaluate_claim_with_llm
+@retry(
+    retry=retry_if_not_exception_type(AuthenticationError),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+)
 async def evaluate_claim_with_llm(
     claim: ClaimRequest, policy: PolicyContext
 ) -> TriageDecision:
