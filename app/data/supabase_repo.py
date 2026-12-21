@@ -1,10 +1,11 @@
 # app/data/supabase_repo.py
+import threading
 import asyncio
 import os
 import time
 import httpx
 from opentelemetry import trace
-from supabase import Client, create_client
+from supabase import Client, client, create_client
 from app.core.models import PolicyContext, TriageDecision
 from app.core.ports.policy_repository import AbstractPolicyRepository
 from app.core.telemetry import RAG_RETRIEVAL_DURATION, get_logger
@@ -21,9 +22,20 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         key: str = os.getenv("SUPABASE_KEY")
         if not url or not key:
             raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
-        self.supabase: Client = create_client(url, key)
+        #self.supabase: Client = create_client(url, key)
+        self._url = url
+        self._key = key
+        self._local = threading.local()
         ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         self.ollama_url = f"{ollama_base}/api/embeddings"
+
+    @property
+    def supabase(self) -> Client:
+        client = getattr(self._local, "client", None)
+        if client is None:
+            client = create_client(self._url, self._key)
+            self._local.client = client
+        return client    
 
     async def _get_embedding(self, text: str) -> list[float]:
         """Calls local Ollama to generate a 768-dimensional vector."""
@@ -61,17 +73,19 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 # Fallback to a zero-vector if Ollama fails to prevent crashes
                 safe_embedding = query_embedding if query_embedding else [0.0] * 768
 
-                query = self.supabase.rpc(
-                    "match_policies",
-                    {
-                        "query_embedding": safe_embedding,
-                        "match_threshold": 0.0,  # Kept at 0 for testing
-                        "match_count": 1,
-                        "p_tenant_id": tenant_id,
-                        "p_policy_id": policy_id,
-                    },
-                )
-                response = await asyncio.to_thread(query.execute)
+                def _run():
+                    return self.supabase.rpc(
+                        "match_policies",
+                        {
+                            "query_embedding": safe_embedding,
+                            "match_threshold": 0.0,
+                            "match_count": 1,
+                            "p_tenant_id": tenant_id,
+                            "p_policy_id": policy_id,
+                        },
+                    ).execute()
+
+                response = await asyncio.to_thread(_run)
 
                 data = response.data
                 if not data:
@@ -134,8 +148,10 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 },
             ],
         }
-        query = self.supabase.table("triage_logs").insert(data)
-        await asyncio.to_thread(query.execute)
+
+        def _run():
+            return self.supabase.table("triage_logs").insert(data).execute()
+        await asyncio.to_thread(_run)
         logger.info(
             "triage_decision_saved",
             policy_id=policy_id,
@@ -144,13 +160,15 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         return True
 
     async def get_all_triage_logs(self, limit: int = 50) -> list[dict]:
-        query = (
-            self.supabase.table("triage_logs")
-            .select("*")
-            .order("created_at", desc=True)
-            .limit(limit)            
-        )
-        res = await asyncio.to_thread(query.execute)
+        def _run():
+            return (
+                self.supabase.table("triage_logs")
+                .select("*")
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+        res = await asyncio.to_thread(_run)
         return res.data or []
 
     async def override_triage_decision(
@@ -168,5 +186,7 @@ class RealSupabaseRepository(AbstractPolicyRepository):
             .eq("claim_id", claim_id)
             
         )
-        res = await asyncio.to_thread(query.execute)
+        def _run():
+            return query.execute()
+        res = await asyncio.to_thread(_run)
         return res.data[0] if res.data else {}
