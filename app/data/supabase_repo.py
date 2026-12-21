@@ -28,6 +28,9 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         self._local = threading.local()
         ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         self.ollama_url = f"{ollama_base}/api/embeddings"
+        self._triage_cache: dict[int, tuple[float, list[dict]]] = {}
+        self._triage_cache_ttl = 2.0
+        self._cache_lock: asyncio.Lock | None = None
 
     @property
     def supabase(self) -> Client:
@@ -160,6 +163,20 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         return True
 
     async def get_all_triage_logs(self, limit: int = 50) -> list[dict]:
+        now = time.monotonic()
+        cached = self._triage_cache.get(limit)
+        if cached and (now - cached[0]) < self._triage_cache_ttl:
+            return cached[1]
+
+        if self._cache_lock is None:
+            self._cache_lock = asyncio.Lock()
+
+        async with self._cache_lock:
+            now = time.monotonic()
+            cached = self._triage_cache.get(limit)
+            if cached and (now - cached[0]) < self._triage_cache_ttl:
+                return cached[1]
+
         def _run():
             return (
                 self.supabase.table("triage_logs")
@@ -168,8 +185,11 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 .limit(limit)
                 .execute()
             )
+
         res = await asyncio.to_thread(_run)
-        return res.data or []
+        rows = res.data or []
+        self._triage_cache[limit] = (time.monotonic(), rows)
+        return rows
 
     async def override_triage_decision(
         self, claim_id: str, decision: str, justification: str
@@ -189,4 +209,5 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         def _run():
             return query.execute()
         res = await asyncio.to_thread(_run)
+        self._triage_cache.clear()
         return res.data[0] if res.data else {}
