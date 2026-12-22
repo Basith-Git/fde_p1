@@ -1,102 +1,169 @@
-import { X, ShieldCheck, Cpu, Terminal } from 'lucide-react';
+import { useEffect } from 'react';
+import { FileText, ShieldAlert, Wrench, X } from 'lucide-react';
 import type { TriageClaim } from '../types/claim';
 
 interface AgentTraceDrawerProps {
   claim: TriageClaim | null;
   onClose: () => void;
-  onOpenOverride: (claim: TriageClaim) => void;
+  onOverrideClick: (claim: TriageClaim) => void;
 }
 
-export function AgentTraceDrawer({ claim, onClose, onOpenOverride }: AgentTraceDrawerProps) {
+function formatTraceContent(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return 'No records available.';
+  }
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function normalizeClauses(value: string[] | string | null | undefined): string[] {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map(String);
+  return [value];
+}
+
+export function AgentTraceDrawer({
+  claim,
+  onClose,
+  onOverrideClick,
+}: AgentTraceDrawerProps) {
+  useEffect(() => {
+    if (!claim) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [claim, onClose]);
+
   if (!claim) return null;
 
+  const clauses = normalizeClauses(claim.policy_clauses_cited);
+  const confidencePct =
+    claim.confidence_score <= 1
+      ? (claim.confidence_score * 100).toFixed(1)
+      : claim.confidence_score.toFixed(1);
+
   return (
-    <div
-      role="dialog"
-      aria-label="Agent Reasoning Trace"
-      className="fixed inset-0 z-40 flex justify-end bg-black/40"
-    >
-      <div className="w-full max-w-xl bg-white h-screen max-h-screen shadow-2xl flex flex-col overflow-hidden">
-        <div className="p-6 space-y-6 flex-1 min-h-0 overflow-y-auto">
-          <div className="flex items-center justify-between border-b pb-4">
-            <div>
-              <span className="text-xs font-mono text-gray-500">{claim.policy_id}</span>
-              <h2 className="text-xl font-bold text-gray-900">{claim.claim_id}</h2>
-            </div>
-            <button onClick={onClose} aria-label="Close drawer" className="p-2 text-gray-500 hover:text-gray-800">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+    <div className="fixed inset-0 z-40 flex justify-end">
+      <div
+        className="fixed inset-0 bg-slate-900/40"
+        onClick={onClose}
+        aria-hidden="true"
+      />
 
-          <div className="bg-gray-50 p-4 rounded-lg border">
-            <div className="flex justify-between items-center mb-2">
-              <span className="text-xs font-semibold uppercase text-gray-500">AI Decision & Confidence</span>
-              <span className="text-sm font-bold text-gray-900">
-                {claim.decision} ({(claim.confidence_score * 100).toFixed(1)}%)
-              </span>
-            </div>
-            <p className="text-sm text-gray-700">{claim.primary_reason}</p>
-            {claim.override_reason && (
-              <div className="mt-3 pt-3 border-t text-xs text-amber-800 bg-amber-50 p-2 rounded">
-                <strong>Manual Override Note:</strong> {claim.override_reason}
-              </div>
-            )}
-          </div>
-
+      <aside
+        role="complementary"
+        aria-label="Agent Trace Details"
+        className="relative z-50 flex h-full w-full max-w-lg flex-col bg-white shadow-xl"
+      >
+        <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
           <div>
-            <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2 mb-2">
-              <ShieldCheck className="w-4 h-4 text-blue-600" /> Retrieved Policy Clauses
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {(claim.policy_clauses_cited || []).map((clause, idx) => (
-                <span key={idx} className="px-2.5 py-1 bg-blue-50 text-blue-800 font-mono text-xs rounded border border-blue-200">
-                  {clause}
-                </span>
-              ))}
-            </div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Agent Trace Drawer
+            </p>
+            <h2 className="mt-0.5 font-mono text-base font-bold text-slate-900">
+              {claim.claim_id}
+            </h2>
+            <p className="text-xs text-slate-500">
+              Policy: {claim.policy_id} · Confidence: {confidencePct}%
+            </p>
           </div>
 
-          <div>
-            <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2 mb-2">
-              <Cpu className="w-4 h-4 text-purple-600" /> Step-by-Step Reasoning Trace
-            </h3>
-            <ol className="space-y-2 border-l-2 border-purple-200 pl-4">
-              {(claim.reasoning_trace || []).map((step) => (
-                <li key={step.step} className="text-sm">
-                  <span className="font-semibold text-gray-900">Step {step.step}: {step.action}</span>
-                  {step.rationale && <p className="text-gray-600 text-xs mt-0.5">{step.rationale}</p>}
-                </li>
-              ))}
-            </ol>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold text-gray-800 flex items-center gap-2 mb-2">
-              <Terminal className="w-4 h-4 text-gray-700" /> Raw Tool Invocation Logs
-            </h3>
-            <pre className="bg-gray-900 text-green-400 p-3 rounded text-xs overflow-x-auto">
-              {JSON.stringify(claim.tool_logs || [], null, 2)}
-            </pre>
-          </div>
-        </div>
-
-        <div className="p-4 border-t bg-gray-50 flex justify-end gap-3 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border rounded hover:bg-gray-100"
+            aria-label="Close"
+            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 text-sm">
+          <section>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Decision Summary
+            </h3>
+            <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-slate-800">
+              {claim.primary_reason || 'No primary reason recorded.'}
+            </p>
+          </section>
+
+          {claim.override_reason && (
+            <section>
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-700">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                Manual Override Justification
+              </h3>
+              <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                {claim.override_reason}
+              </p>
+            </section>
+          )}
+
+          <section>
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <FileText className="h-3.5 w-3.5" />
+              Policy Clauses Cited
+            </h3>
+            {clauses.length === 0 ? (
+              <p className="mt-2 text-xs text-slate-500">No clauses cited.</p>
+            ) : (
+              <ul className="mt-2 space-y-1.5">
+                {clauses.map((clause, idx) => (
+                  <li
+                    key={`${clause}-${idx}`}
+                    className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+                  >
+                    {clause}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Reasoning Trace
+            </h3>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
+              {formatTraceContent(claim.reasoning_trace)}
+            </pre>
+          </section>
+
+          <section>
+            <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              <Wrench className="h-3.5 w-3.5" />
+              Tool Logs
+            </h3>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-slate-900 p-3 text-xs text-slate-100">
+              {formatTraceContent(claim.tool_logs)}
+            </pre>
+          </section>
+        </div>
+
+        <div className="flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
           >
             Close
           </button>
           <button
             type="button"
-            onClick={() => onOpenOverride(claim)}
-            className="px-4 py-2 text-sm font-medium text-white bg-amber-600 rounded hover:bg-amber-700"
+            onClick={() => onOverrideClick(claim)}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
           >
             Override Decision
           </button>
         </div>
-      </div>
+      </aside>
     </div>
   );
 }

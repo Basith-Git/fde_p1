@@ -1,12 +1,9 @@
-import uuid  # ensure this is imported at the top of main.py
-from app.core.telemetry import CLAIMS_INGESTED_TOTAL, get_logger
-logger = get_logger("fnol.routes")
-import json
 import time
+
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app.api.router import router
 from app.core.telemetry import (
@@ -18,82 +15,62 @@ from app.core.telemetry import (
     get_logger,
 )
 
-# 1. Initialize JSON logging & OpenTelemetry tracing at startup
-configure_logging(service_name="fnol-api")
-configure_tracing(service_name="fnol-api")
-logger = get_logger("fnol.api")
+configure_logging("fnol-api")
+configure_tracing("fnol-api")
+logger = get_logger(__name__)
 
-app = FastAPI(title="FNOL Claims Triage API")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Claim-ID"],
-)
+app = FastAPI(title="FNOL Claims Triage API", version="1.0.0")
 
 
-# 2. Middleware to bind claim_id & record HTTP metrics for Grafana
 @app.middleware("http")
 async def observability_middleware(request: Request, call_next):
-    clear_claim_id()
     start = time.perf_counter()
+    incoming_claim_id = request.headers.get("X-Claim-ID")
+    if incoming_claim_id:
+        bind_claim_id(incoming_claim_id)
 
-    # Check X-Claim-ID header first; otherwise read claim_id from JSON body
-    claim_id = request.headers.get("X-Claim-ID")
-    if not claim_id and request.method in ("POST", "PATCH"):
-        body_bytes = await request.body()
-        if body_bytes:
-            try:
-                payload = json.loads(body_bytes)
-                if isinstance(payload, dict):
-                    claim_id = payload.get("claim_id")
-            except json.JSONDecodeError:
-                pass
-
-    if not claim_id and request.url.path != "/metrics":
-        claim_id = f"REQ-{uuid.uuid4().hex[:12]}"
-
-    if claim_id:
-        bind_claim_id(claim_id)
-
-    response = await call_next(request)
-    if claim_id:
-        response.headers["X-Claim-ID"] = claim_id
-
-    duration = time.perf_counter() - start
-    if request.url.path != "/metrics":
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response_claim_id = response.headers.get("X-Claim-ID")
+        if response_claim_id:
+            bind_claim_id(response_claim_id)
+        return response
+    finally:
+        duration = time.perf_counter() - start
         HTTP_REQUEST_DURATION.labels(
             method=request.method,
             path=request.url.path,
-            status=response.status_code,
+            status=status_code,
         ).observe(duration)
-
-        logger.info(
-            "http_request_completed",
-            method=request.method,
-            path=request.url.path,
-            status_code=response.status_code,
-            duration_ms=round(duration * 1000, 2),
-        )
-
-    return response
+        clear_claim_id()
 
 
-# 3. Prometheus metrics scrape endpoint
-@app.get("/metrics", include_in_schema=False)
-def metrics():
+# Register CORSMiddleware AFTER http middleware so it runs outermost
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Claim-ID", "X-Total-Count"],
+)
+
+
+@app.get("/health", tags=["System"])
+async def health_check() -> dict[str, str]:
+    return {"status": "healthy", "service": "fnol-api"}
+
+
+@app.get("/metrics", tags=["System"])
+async def metrics() -> Response:
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-# app.include_router(router, prefix="/api/v1")
-# Before:
-# app.include_router(router, prefix="/api/v1")
+app.include_router(router, prefix="/api/v1")
 
-# After:
-app.include_router(router)
-
-# 4. Auto-instrument FastAPI routes with OpenTelemetry spans
 FastAPIInstrumentor.instrument_app(app)

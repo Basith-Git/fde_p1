@@ -1,23 +1,29 @@
-export type DecisionType = 'APPROVE' | 'DENY' | 'HUMAN_REVIEW';
+export type TriageDecision = 'APPROVE' | 'DENY' | 'HUMAN_REVIEW';
 
-export interface TraceStep {
-  step: number;
-  action: string;
-  status?: string;
-  clauses?: string[];
-  rationale?: string;
-}
+export type StatusFilter = 'ALL' | TriageDecision;
 
 export interface TriageClaim {
-  id: string;
+  id: string | number;
   claim_id: string;
   policy_id: string;
-  decision: DecisionType;
+  decision: TriageDecision;
   primary_reason: string;
   confidence_score: number;
-  policy_clauses_cited: string[];
-  reasoning_trace: TraceStep[];
-  tool_logs: Record<string, unknown>[];
-  override_reason?: string | null;
+  policy_clauses_cited: string[] | string | null;
+  reasoning_trace: unknown;
+  tool_logs: unknown;
+  override_reason: string | null;
   created_at: string;
+  updated_at?: string | null;
+}
+
+export interface PaginatedClaimsResponse {
+  claims: TriageClaim[];
+  totalCount: number;
+}
+
+export interface OverridePayload {
+  claimId: string;
+  decision: TriageDecision;
+  justification: string;
 }

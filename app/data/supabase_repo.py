@@ -1,58 +1,53 @@
-# app/data/supabase_repo.py
-import threading
 import asyncio
 import os
+import threading
 import time
+from datetime import datetime, timezone
+from typing import Any
+
 import httpx
 from opentelemetry import trace
-from supabase import Client, client, create_client
+from supabase import Client, create_client
+
 from app.core.models import PolicyContext, TriageDecision
 from app.core.ports.policy_repository import AbstractPolicyRepository
 from app.core.telemetry import RAG_RETRIEVAL_DURATION, get_logger
 
-tracer = trace.get_tracer("fnol.rag")
-logger = get_logger("fnol.rag")
+logger = get_logger(__name__)
+tracer = trace.get_tracer(__name__)
 
 
 class RealSupabaseRepository(AbstractPolicyRepository):
-    """Concrete implementation for Supabase using pgvector for RAG."""
-
-    def __init__(self):
-        url: str = os.getenv("SUPABASE_URL")
-        key: str = os.getenv("SUPABASE_KEY")
-        if not url or not key:
-            raise ValueError("SUPABASE_URL and SUPABASE_KEY must be set in .env")
-        #self.supabase: Client = create_client(url, key)
-        self._url = url
-        self._key = key
+    def __init__(self) -> None:
+        self._url = os.getenv("SUPABASE_URL", "").strip()
+        self._key = os.getenv("SUPABASE_KEY", "").strip()
+        self._ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+        self._embed_model = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
         self._local = threading.local()
-        ollama_base = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.ollama_url = f"{ollama_base}/api/embeddings"
-        self._triage_cache: dict[int, tuple[float, list[dict]]] = {}
+
+        # 2-second TTL cache keyed by (limit, offset, status_key)
+        self._triage_cache: dict[tuple[int, int, str], tuple[float, list[dict[str, Any]], int]] = {}
         self._triage_cache_ttl = 2.0
         self._cache_lock: asyncio.Lock | None = None
 
-    @property
-    def supabase(self) -> Client:
-        client = getattr(self._local, "client", None)
+    def _get_client(self) -> Client:
+        client: Client | None = getattr(self._local, "supabase", None)
         if client is None:
+            if not self._url or not self._key:
+                raise RuntimeError("SUPABASE_URL and SUPABASE_KEY environment variables must be set.")
             client = create_client(self._url, self._key)
-            self._local.client = client
-        return client    
+            self._local.supabase = client
+        return client
 
-    async def _get_embedding(self, text: str) -> list[float]:
-        """Calls local Ollama to generate a 768-dimensional vector."""
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    self.ollama_url,
-                    json={"model": "nomic-embed-text", "prompt": text},
-                )
-                response.raise_for_status()
-                return response.json().get("embedding", [])
-        except Exception as exc:
-            logger.warning("ollama_embedding_failed", error=str(exc))
-            return []
+    async def _embed_text(self, text: str) -> list[float]:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{self._ollama_url}/api/embeddings",
+                json={"model": self._embed_model, "prompt": text},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data["embedding"]
 
     async def get_policy_context(
         self,
@@ -60,154 +55,180 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         tenant_id: str,
         incident_description: str = "",
     ) -> PolicyContext:
-        """Retrieves policy limits and does a vector search against clauses."""
-        with tracer.start_as_current_span("rag.policy_retrieval") as span:
+        start = time.perf_counter()
+        with tracer.start_as_current_span("rag.get_policy_context") as span:
             span.set_attribute("policy.id", policy_id)
             span.set_attribute("tenant.id", tenant_id)
-            start = time.perf_counter()
-            match_found = False
+
+            active_clauses: list[str] = []
+            coverage_limit: float = 0.0
 
             try:
-                # 1. Generate embedding for the incoming claim description
-                query_embedding = await self._get_embedding(incident_description)
-                span.set_attribute("rag.embedding_generated", bool(query_embedding))
+                if incident_description.strip():
+                    embedding = await self._embed_text(incident_description)
 
-                # 2. Call the pgvector RPC function via Supabase
-                # Fallback to a zero-vector if Ollama fails to prevent crashes
-                safe_embedding = query_embedding if query_embedding else [0.0] * 768
+                    def _rpc_match():
+                        return (
+                            self._get_client()
+                            .rpc(
+                                "match_policies",
+                                {
+                                    "query_embedding": embedding,
+                                    "match_threshold": 0.3,
+                                    "match_count": 5,
+                                    "p_tenant_id": tenant_id,
+                                    "p_policy_id": policy_id,
+                                },
+                            )
+                            .execute()
+                        )
 
-                def _run():
-                    return self.supabase.rpc(
-                        "match_policies",
-                        {
-                            "query_embedding": safe_embedding,
-                            "match_threshold": 0.0,
-                            "match_count": 1,
-                            "p_tenant_id": tenant_id,
-                            "p_policy_id": policy_id,
-                        },
-                    ).execute()
+                    rpc_res = await asyncio.to_thread(_rpc_match)
+                    for row in rpc_res.data or []:
+                        clause_text = (
+                            row.get("content")
+                            or row.get("clause_text")
+                            or row.get("text")
+                        )
+                        if clause_text:
+                            active_clauses.append(str(clause_text))
+                        if not coverage_limit and row.get("coverage_limit") is not None:
+                            coverage_limit = float(row["coverage_limit"])
 
-                response = await asyncio.to_thread(_run)
+                # Fallback lookup in policies table if RPC returned no rows or coverage_limit
+                if not active_clauses or coverage_limit == 0.0:
+                    def _fetch_policy():
+                        return (
+                            self._get_client()
+                            .table("policies")
+                            .select("*")
+                            .eq("policy_id", policy_id)
+                            .eq("tenant_id", tenant_id)
+                            .limit(5)
+                            .execute()
+                        )
 
-                data = response.data
-                if not data:
-                    return PolicyContext(
-                        policy_id=policy_id,
-                        coverage_limit=0.0,
-                        active_clauses=["POLICY_NOT_FOUND_OR_NO_MATCH"],
-                    )
-
-                # 3. Return the exact context retrieved via RAG
-                match_found = True
-                best_match = data[0]
-                return PolicyContext(
-                    policy_id=best_match["policy_id"],
-                    coverage_limit=best_match["coverage_limit"],
-                    active_clauses=best_match["active_clauses"],
-                )
-            finally:
-                elapsed = time.perf_counter() - start
-                RAG_RETRIEVAL_DURATION.observe(elapsed)
-                span.set_attribute("rag.match_found", match_found)
-                span.set_attribute("rag.duration_ms", round(elapsed * 1000, 2))
-                logger.info(
-                    "rag_retrieval_completed",
+                    policy_res = await asyncio.to_thread(_fetch_policy)
+                    for row in policy_res.data or []:
+                        if not coverage_limit and row.get("coverage_limit") is not None:
+                            coverage_limit = float(row["coverage_limit"])
+                        if not active_clauses:
+                            clause_text = (
+                                row.get("content")
+                                or row.get("clause_text")
+                                or row.get("active_clauses")
+                            )
+                            if isinstance(clause_text, list):
+                                active_clauses.extend(str(c) for c in clause_text)
+                            elif clause_text:
+                                active_clauses.append(str(clause_text))
+            except Exception as exc:
+                logger.error(
+                    "rag_policy_context_failed",
                     policy_id=policy_id,
                     tenant_id=tenant_id,
-                    match_found=match_found,
-                    duration_ms=round(elapsed * 1000, 2),
+                    error=str(exc),
                 )
+                raise
+            finally:
+                RAG_RETRIEVAL_DURATION.observe(time.perf_counter() - start)
+
+            return PolicyContext(
+                policy_id=policy_id,
+                coverage_limit=coverage_limit,
+                active_clauses=active_clauses,
+            )
 
     async def save_triage_decision(
-        self, decision: TriageDecision, policy_id: str = "POL-5555"
+        self,
+        decision: TriageDecision,
+        policy_id: str = "POL-5555",
     ) -> bool:
-        """Writes the decision and reasoning trace to Supabase."""
-        data = {
+        raw_decision = getattr(decision.decision, "value", decision.decision)
+        payload: dict[str, Any] = {
             "claim_id": decision.claim_id,
-            "policy_id": policy_id,
-            "decision": decision.decision,
+            "policy_id": getattr(decision, "policy_id", None) or policy_id,
+            "decision": str(raw_decision),
             "primary_reason": decision.primary_reason,
-            "confidence_score": decision.confidence_score,
-            "policy_clauses_cited": decision.policy_clauses_cited,
-            "reasoning_trace": [
-                {"step": 1, "action": "Identity Verification", "status": "PASSED"},
-                {
-                    "step": 2,
-                    "action": "pgvector Clause Retrieval",
-                    "clauses": decision.policy_clauses_cited,
-                },
-                {
-                    "step": 3,
-                    "action": "LLM Policy Evaluation",
-                    "rationale": decision.primary_reason,
-                },
-            ],
-            "tool_logs": [
-                {"tool": "WireMockLegacyClient.verify_identity", "result": "200 OK"},
-                {
-                    "tool": "SupabaseRepo.match_policies",
-                    "matched": len(decision.policy_clauses_cited),
-                },
-            ],
+            "confidence_score": float(decision.confidence_score),
+            "policy_clauses_cited": decision.policy_clauses_cited or [],
+            "reasoning_trace": getattr(decision, "reasoning_trace", None),
+            "tool_logs": getattr(decision, "tool_logs", None),
         }
 
-        def _run():
-            return self.supabase.table("triage_logs").insert(data).execute()
-        await asyncio.to_thread(_run)
-        logger.info(
-            "triage_decision_saved",
-            policy_id=policy_id,
-            decision=decision.decision,
-        )
-        return True
+        try:
+            def _insert():
+                return self._get_client().table("triage_logs").insert(payload).execute()
 
-    async def get_all_triage_logs(self, limit: int = 50) -> list[dict]:
+            await asyncio.to_thread(_insert)
+            self._triage_cache.clear()
+            return True
+        except Exception as exc:
+            logger.error("save_triage_decision_failed", claim_id=decision.claim_id, error=str(exc))
+            return False
+
+    async def get_all_triage_logs(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        status_key = (status or "ALL").upper()
+        cache_key = (limit, offset, status_key)
         now = time.monotonic()
-        cached = self._triage_cache.get(limit)
+        cached = self._triage_cache.get(cache_key)
         if cached and (now - cached[0]) < self._triage_cache_ttl:
-            return cached[1]
+            return cached[1], cached[2]
 
         if self._cache_lock is None:
             self._cache_lock = asyncio.Lock()
 
         async with self._cache_lock:
             now = time.monotonic()
-            cached = self._triage_cache.get(limit)
+            cached = self._triage_cache.get(cache_key)
             if cached and (now - cached[0]) < self._triage_cache_ttl:
-                return cached[1]
+                return cached[1], cached[2]
 
-        def _run():
+            def _query():
+                query = self._get_client().table("triage_logs").select("*", count="exact")
+                if status_key != "ALL":
+                    query = query.eq("decision", status_key)
+                return (
+                    query.order("created_at", desc=True)
+                    .order("claim_id", desc=True)
+                    .range(offset, offset + limit - 1)
+                    .execute()
+                )
+
+            res = await asyncio.to_thread(_query)
+            rows = res.data or []
+            total = res.count if res.count is not None else len(rows)
+            self._triage_cache[cache_key] = (time.monotonic(), rows, total)
+            return rows, total
+
+    async def override_triage_decision(
+        self,
+        claim_id: str,
+        decision: str,
+        justification: str,
+    ) -> dict[str, Any] | None:
+        update_payload = {
+            "decision": decision,
+            "override_reason": justification,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        def _update():
             return (
-                self.supabase.table("triage_logs")
-                .select("*")
-                .order("created_at", desc=True)
-                .limit(limit)
+                self._get_client()
+                .table("triage_logs")
+                .update(update_payload)
+                .eq("claim_id", claim_id)
                 .execute()
             )
 
-        res = await asyncio.to_thread(_run)
-        rows = res.data or []
-        self._triage_cache[limit] = (time.monotonic(), rows)
-        return rows
-
-    async def override_triage_decision(
-        self, claim_id: str, decision: str, justification: str
-    ) -> dict:
-        query = (
-            self.supabase.table("triage_logs")
-            .update(
-                {
-                    "decision": decision,
-                    "override_reason": justification,
-                    "updated_at": "now()",
-                }
-            )
-            .eq("claim_id", claim_id)
-            
-        )
-        def _run():
-            return query.execute()
-        res = await asyncio.to_thread(_run)
+        res = await asyncio.to_thread(_update)
         self._triage_cache.clear()
-        return res.data[0] if res.data else {}
+        if not res.data:
+            return None
+        return res.data[0]

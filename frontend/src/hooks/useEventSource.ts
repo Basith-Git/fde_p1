@@ -1,35 +1,48 @@
-import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import type { TriageClaim } from '../types/claim';
-// import { TriageClaim } from '../types/claim'; // old not working, using type import instead
 
-export function useEventSource(url: string) {
-  const [connected, setConnected] = useState(false);
-  const queryClient = useQueryClient();
+interface UseEventSourceResult {
+  isConnected: boolean;
+}
+
+export function useEventSource(
+  url: string,
+  onClaim: (claim: TriageClaim) => void
+): UseEventSourceResult {
+  const [isConnected, setIsConnected] = useState(false);
+  const onClaimRef = useRef(onClaim);
 
   useEffect(() => {
-    const eventSource = new EventSource(url);
+    onClaimRef.current = onClaim;
+  }, [onClaim]);
 
-    eventSource.onopen = () => setConnected(true);
-    eventSource.onerror = () => setConnected(false);
+  useEffect(() => {
+    const source = new EventSource(url);
 
-    eventSource.onmessage = (event) => {
+    source.onopen = () => {
+      setIsConnected(true);
+    };
+
+    source.onmessage = (event: MessageEvent<string>) => {
       try {
-        const incomingClaim: TriageClaim = JSON.parse(event.data);
-        queryClient.setQueryData<TriageClaim[]>(['claims'], (old = []) => {
-          if (old.some((c) => c.id === incomingClaim.id)) return old;
-          return [incomingClaim, ...old];
-        });
-      } catch (err) {
-        console.error('Failed to parse SSE payload:', err);
+        const parsed = JSON.parse(event.data) as TriageClaim;
+        if (parsed && typeof parsed.claim_id === 'string') {
+          onClaimRef.current(parsed);
+        }
+      } catch {
+        // Ignore malformed payloads or non-JSON keepalive frames
       }
     };
 
-    return () => {
-      eventSource.close();
-      setConnected(false);
+    source.onerror = () => {
+      setIsConnected(false);
     };
-  }, [url, queryClient]);
 
-  return { connected };
+    return () => {
+      source.close();
+      setIsConnected(false);
+    };
+  }, [url]);
+
+  return { isConnected };
 }
