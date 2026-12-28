@@ -8,8 +8,15 @@ from fastapi.responses import StreamingResponse
 from opentelemetry import trace
 from pydantic import BaseModel, Field
 
-from app.api.auth import verify_api_key
+from app.api.auth import create_stream_token, verify_api_key, verify_stream_token
 from app.api.dependencies import get_policy_repository, get_queue_client
+from app.api.limiter import (
+    RATE_LIMIT_INGEST,
+    RATE_LIMIT_LIST,
+    RATE_LIMIT_OVERRIDE,
+    RATE_LIMIT_STREAM,
+    limiter,
+)
 from app.core.models import ClaimRequest
 from app.core.telemetry import CLAIMS_INGESTED_TOTAL, get_logger
 
@@ -27,8 +34,20 @@ class OverrideRequest(BaseModel):
     justification: str = Field(..., min_length=1, max_length=2000)
 
 
+@router.post("/stream-token")
+@limiter.limit(RATE_LIMIT_STREAM)
+async def issue_stream_token(
+    request: Request,
+    _: str = Depends(verify_api_key),
+) -> dict[str, Any]:
+    token, expires_at = create_stream_token()
+    return {"token": token, "expires_at": expires_at}
+
+
 @router.post("/ingest", status_code=status.HTTP_202_ACCEPTED)
+@limiter.limit(RATE_LIMIT_INGEST)
 async def ingest_claim(
+    request: Request,
     claim: ClaimRequest,
     response: Response,
     _: str = Depends(verify_api_key),
@@ -71,11 +90,14 @@ async def ingest_claim(
 
 
 @router.get("")
+@limiter.limit(RATE_LIMIT_LIST)
 async def list_claims(
+    request: Request,
     response: Response,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     status_filter: str | None = Query(None, alias="status"),
+    _: str = Depends(verify_api_key),
     repo: Any = Depends(get_policy_repository),
 ) -> list[dict[str, Any]]:
     normalized_status: str | None = None
@@ -102,14 +124,14 @@ async def list_claims(
 
 
 @router.get("/stream")
+@limiter.limit(RATE_LIMIT_STREAM)
 async def stream_claims(
     request: Request,
+    _: str = Depends(verify_stream_token),
     repo: Any = Depends(get_policy_repository),
 ) -> StreamingResponse:
     async def event_generator():
         seen_ids: set[str] = set()
-
-        # Immediate SSE comment lets EventSource.onopen switch to Connected right away
         yield ": connected\n\n"
 
         try:
@@ -136,13 +158,12 @@ async def stream_claims(
                         new_rows.append(row)
 
                 if new_rows:
-                    # Emit oldest-first so prepending on the UI keeps newest on top
                     for row in reversed(new_rows):
                         yield f"data: {json.dumps(row, default=str)}\n\n"
                     idle_cycles = 0
                 else:
                     idle_cycles += 1
-                    if idle_cycles >= 6:  # ~15s keepalive at 2.5s polling
+                    if idle_cycles >= 6:
                         yield ": keepalive\n\n"
                         idle_cycles = 0
             except Exception as exc:
@@ -163,9 +184,12 @@ async def stream_claims(
 
 
 @router.patch("/{claim_id}/override")
+@limiter.limit(RATE_LIMIT_OVERRIDE)
 async def override_claim_decision(
+    request: Request,
     claim_id: str,
     payload: OverrideRequest,
+    _: str = Depends(verify_api_key),
     repo: Any = Depends(get_policy_repository),
 ) -> dict[str, Any]:
     justification = payload.justification.strip()

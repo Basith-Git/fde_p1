@@ -65,7 +65,7 @@ async def run_worker():
 
         for msg in messages:
             try:
-                # Extract raw SQS dict fields (matches sqs_client.py from Sub-Step 3.4)
+                # Extract raw SQS dict fields (matches sqs_client.py)
                 receipt_handle = msg["ReceiptHandle"]
                 body = msg["Body"]
                 msg_attrs = msg.get("MessageAttributes", {})
@@ -93,6 +93,13 @@ async def run_worker():
                         tenant_id=claim.tenant_id,
                     )
 
+                    # 4b. Idempotency check before calling WireMock, RAG, or Gemini
+                    if await repo.has_triage_decision(claim.claim_id):
+                        span.set_attribute("claim.duplicate_skipped", True)
+                        logger.info("duplicate_claim_skipped", claim_id=claim.claim_id)
+                        await queue.delete_message(receipt_handle)
+                        continue
+
                     # 5. Call Legacy API (WireMock)
                     is_verified = await legacy.verify_identity(
                         claim.tenant_id, claim.policy_id
@@ -106,7 +113,7 @@ async def run_worker():
                         )
                         continue
 
-                    # 6. Retrieve context from DB using RAG (child span: rag.policy_retrieval)
+                    # 6. Retrieve context from DB using RAG (child span: rag.get_policy_context)
                     policy_context = await repo.get_policy_context(
                         policy_id=claim.policy_id,
                         tenant_id=claim.tenant_id,
@@ -118,8 +125,17 @@ async def run_worker():
                     span.set_attribute("claim.decision", decision.decision)
                     span.set_attribute("claim.confidence", decision.confidence_score)
 
-                    # 8. Persist the decision to Supabase
-                    await repo.save_triage_decision(decision, claim.policy_id)
+                    # 8. Persist the decision to Supabase (do not ACK on DB write failure)
+                    saved = await repo.save_triage_decision(decision, claim.policy_id)
+                    if not saved:
+                        span.set_attribute("db.saved", False)
+                        logger.error(
+                            "claim_persistence_failed_leaving_in_queue",
+                            claim_id=claim.claim_id,
+                        )
+                        continue
+
+                    span.set_attribute("db.saved", True)
 
                     # 9. Acknowledge and remove from queue
                     await queue.delete_message(receipt_handle)

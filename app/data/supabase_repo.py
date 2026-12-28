@@ -139,6 +139,21 @@ class RealSupabaseRepository(AbstractPolicyRepository):
                 active_clauses=active_clauses,
             )
 
+    async def has_triage_decision(self, claim_id: str) -> bool:
+        """Returns True if claim_id already exists in triage_logs (idempotency check)."""
+        def _exists():
+            return (
+                self._get_client()
+                .table("triage_logs")
+                .select("claim_id")
+                .eq("claim_id", claim_id)
+                .limit(1)
+                .execute()
+            )
+
+        res = await asyncio.to_thread(_exists)
+        return bool(res.data)
+
     async def save_triage_decision(
         self,
         decision: TriageDecision,
@@ -157,11 +172,22 @@ class RealSupabaseRepository(AbstractPolicyRepository):
         }
 
         try:
-            def _insert():
-                return self._get_client().table("triage_logs").insert(payload).execute()
+            def _upsert():
+                return (
+                    self._get_client()
+                    .table("triage_logs")
+                    .upsert(payload, on_conflict="claim_id", ignore_duplicates=True)
+                    .execute()
+                )
 
-            await asyncio.to_thread(_insert)
-            self._triage_cache.clear()
+            res = await asyncio.to_thread(_upsert)
+            if res.data:
+                self._triage_cache.clear()
+            else:
+                logger.info(
+                    "save_triage_decision_duplicate_ignored",
+                    claim_id=decision.claim_id,
+                )
             return True
         except Exception as exc:
             logger.error("save_triage_decision_failed", claim_id=decision.claim_id, error=str(exc))

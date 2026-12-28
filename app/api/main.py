@@ -1,10 +1,16 @@
+import os
 import time
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
+from app.api.auth import get_configured_api_key
+from app.api.limiter import limiter
 from app.api.router import router
 from app.core.telemetry import (
     HTTP_REQUEST_DURATION,
@@ -19,7 +25,18 @@ configure_logging("fnol-api")
 configure_tracing("fnol-api")
 logger = get_logger(__name__)
 
-app = FastAPI(title="FNOL Claims Triage API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if os.getenv("APP_ENV", "").lower() != "test":
+        get_configured_api_key()
+        logger.info("auth_config_verified")
+    yield
+
+
+app = FastAPI(title="FNOL Claims Triage API", version="1.0.0", lifespan=lifespan)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 
 @app.middleware("http")
@@ -47,7 +64,7 @@ async def observability_middleware(request: Request, call_next):
         clear_claim_id()
 
 
-# Register CORSMiddleware AFTER http middleware so it runs outermost
+# Registered AFTER http middleware so CORS wraps 401/429/500 responses too
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

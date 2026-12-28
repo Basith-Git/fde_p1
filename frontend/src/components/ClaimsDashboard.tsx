@@ -17,7 +17,8 @@ import { AgentTraceDrawer } from './AgentTraceDrawer';
 import { ClaimsTable } from './ClaimsTable';
 import { OverrideModal } from './OverrideModal';
 
-const API_BASE = 'http://localhost:8000/api/v1/claims';
+// const API_BASE = 'http://localhost:8000/api/v1/claims';
+const API_BASE = '/api/v1/claims';
 const PAGE_SIZE = 20;
 
 type ClaimsQueryKey = readonly ['claims', number, number, StatusFilter];
