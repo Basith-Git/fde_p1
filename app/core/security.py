@@ -15,10 +15,14 @@ _INJECTION_PATTERNS = [
 
 
 def sanitize_untrusted_text(text: str, max_length: int = 2000) -> str:
-    """Strip control characters and escape angle brackets before XML-delimiting user input."""
+    """Strip control characters, escape angle brackets, and enforce max_length."""
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text or "")
-    cleaned = cleaned.strip()[:max_length]
-    return cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    cleaned = cleaned.strip().replace("<", "&lt;").replace(">", "&gt;")
+    if len(cleaned) > max_length:
+        cleaned = cleaned[:max_length]
+        # Avoid leaving a truncated XML entity (e.g. "&l" or "&lt") at the boundary
+        cleaned = re.sub(r"&(?:lt?|gt?)$", "", cleaned)
+    return cleaned
 
 
 def detect_prompt_injection(text: str) -> list[str]:
